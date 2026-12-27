@@ -1,0 +1,66 @@
+{
+  "run_id": 1,
+  "status": "completed",
+  "total": 4,
+  "summary": {
+    "enrich": {
+      "done": 2,
+      "skipped": 1,
+      "failed": 1,
+      "blocked": 0
+    },
+    "record": {
+      "done": 3,
+      "skipped": 0,
+      "failed": 0,
+      "blocked": 1
+    },
+    "link": {
+      "done": 3,
+      "skipped": 0,
+      "failed": 0,
+      "blocked": 1
+    }
+  },
+  "companies": [
+    {
+      "company_name": "rupp-onlineshop.de",
+      "stages": {
+        "enrich": "done",
+        "record": "done",
+        "link": "done"
+      },
+      "video_url": "http://127.0.0.1:8000/media/rupp-onlineshop_de_6a9c42f3.webm",
+      "watch_url": "http://localhost:8000/watch?id=5da61fd88617c04738eb9d05ae559f66aa22548d3786e9378be13dc0a0e36974"
+    },
+    {
+      "company_name": "samenfest.de",
+      "stages": {
+        "enrich": "done",
+        "record": "done",
+        "link": "done"
+      },
+      "video_url": "http://127.0.0.1:8000/media/samenfest_de_a903c14c.webm",
+      "watch_url": "http://localhost:8000/watch?id=eac9839233d163a273d265defa2959351d45dd7d6a193c0e11a1b8ef1963663b"
+    },
+    {
+      "company_name": "helmexpress.com",
+      "stages": {
+        "enrich": "failed",
+        "record": "blocked",
+        "link": "blocked"
+      },
+      "error": "address incomplete (status=1)"
+    },
+    {
+      "company_name": "demo.mage-os.org",
+      "stages": {
+        "enrich": "skipped",
+        "record": "done",
+        "link": "done"
+      },
+      "video_url": "http://127.0.0.1:8000/media/demo_mage-os_org_d5a067d2.webm",
+      "watch_url": "http://localhost:8000/watch?id=be6962f3845299626f278332633fa19eb14b15868b26207fb6534614fa8cfe62"
+    }
+  ]
+}
