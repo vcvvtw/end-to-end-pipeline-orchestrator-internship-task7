@@ -248,6 +248,89 @@ class TestPipelineStateMachineAndOrchestrator(unittest.TestCase):
         self.assertEqual(record.calls, [])
         self.assertEqual(link.calls, [])
 
+    def test_blocked_downstream_stages_unblock_when_upstream_recovers_on_next_run(self):
+        db = _FakeDB([
+            {"id": 1, "company_name": "Recovering GmbH", "status": None, "postcode": None, "city": None, "street": None, "house_no": None, "video_url": None, "link_token": None},
+        ])
+        run_num = {"n": 0}
+
+        def do_enrich(c):
+            run_num["n"] += 1
+            if run_num["n"] == 1:
+                return pl.StageResult("enrich", "failed", "temporary 503", {"retryable": True, "company_status": 4})
+            db.rows[1].update({"status": 0, "postcode": "10115", "city": "Berlin", "street": "Torstr.", "house_no": "1"})
+            return pl.StageResult("enrich", "done")
+
+        def do_record(c):
+            db.rows[1]["video_url"] = "http://localhost:8000/media/1.webm"
+            return pl.StageResult("record", "done")
+
+        def do_link(c):
+            db.rows[1]["link_token"] = "tok-1"
+            return pl.StageResult("link", "done")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            r1 = rp.run_pipeline(
+                db,
+                {"enrich": _FakeAdapter(do_enrich), "record": _FakeAdapter(do_record), "link": _FakeAdapter(do_link)},
+                retries=0,
+                output_path=Path(tmp) / "r1.json",
+            )
+            self.assertEqual(r1["companies"][0]["stages"], {"enrich": "failed", "record": "blocked", "link": "blocked"})
+            self.assertEqual(db.states[1]["record"]["detail"]["reason"], "blocked")
+
+            # Next run: enrich succeeds -> previously blocked record and link MUST run
+            rec_adapter = _FakeAdapter(do_record)
+            link_adapter = _FakeAdapter(do_link)
+            r2 = rp.run_pipeline(
+                db,
+                {"enrich": _FakeAdapter(do_enrich), "record": rec_adapter, "link": link_adapter},
+                retries=0,
+                output_path=Path(tmp) / "r2.json",
+            )
+        self.assertEqual(r2["companies"][0]["stages"], {"enrich": "done", "record": "done", "link": "done"})
+        self.assertEqual(rec_adapter.calls, ["Recovering GmbH"])
+        self.assertEqual(link_adapter.calls, ["Recovering GmbH"])
+
+    def test_parallel_enrich_workers_keeps_record_and_link_serial(self):
+        import threading
+
+        db = _FakeDB([
+            {"id": 1, "company_name": "Co A", "status": None, "postcode": None, "city": None, "street": None, "house_no": None, "video_url": None, "link_token": None},
+            {"id": 2, "company_name": "Co B", "status": None, "postcode": None, "city": None, "street": None, "house_no": None, "video_url": None, "link_token": None},
+        ])
+        main_tid = threading.get_ident()
+        record_threads: list[int] = []
+        link_threads: list[int] = []
+
+        def do_enrich(c):
+            db.rows[c["id"]].update({"status": 0, "postcode": "10115", "city": "Berlin", "street": "Main", "house_no": "1"})
+            return pl.StageResult("enrich", "done")
+
+        def do_record(c):
+            record_threads.append(threading.get_ident())
+            db.rows[c["id"]]["video_url"] = f"http://localhost:8000/media/{c['id']}.webm"
+            return pl.StageResult("record", "done")
+
+        def do_link(c):
+            link_threads.append(threading.get_ident())
+            db.rows[c["id"]]["link_token"] = f"tok-{c['id']}"
+            return pl.StageResult("link", "done")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = rp.run_pipeline(
+                db,
+                {"enrich": _FakeAdapter(do_enrich), "record": _FakeAdapter(do_record), "link": _FakeAdapter(do_link)},
+                workers=2,
+                worker_db_factory=lambda: db,
+                output_path=Path(tmp) / "par.json",
+            )
+        self.assertEqual(rep["summary"]["enrich"]["done"], 2)
+        self.assertEqual(rep["summary"]["record"]["done"], 2)
+        self.assertEqual(rep["summary"]["link"]["done"], 2)
+        self.assertEqual(record_threads, [main_tid, main_tid])
+        self.assertEqual(link_threads, [main_tid, main_tid])
+
 
 if __name__ == "__main__":
     unittest.main()

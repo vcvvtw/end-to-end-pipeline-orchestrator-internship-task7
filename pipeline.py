@@ -126,8 +126,10 @@ def plan_stages(
         is_forced = force or (stage in forced_set)
         prev_state = states.get(stage) or {}
         prev_status = prev_state.get("status")
+        prev_reason = (prev_state.get("detail") or {}).get("reason")
+        was_blocked = prev_status == "skipped" and prev_reason == "blocked"
 
-        if not is_forced and prev_status in TERMINAL_SKIP_STATUSES:
+        if not is_forced and prev_status in TERMINAL_SKIP_STATUSES and not was_blocked:
             plan.append(PlannedStage(stage=stage, action="skip", reason=f"state={prev_status}"))
             continue
 

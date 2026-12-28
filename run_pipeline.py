@@ -325,6 +325,46 @@ class PipelineDB:
             self.conn.rollback()
             raise
 
+    def pop_video_row(self, company_name: str) -> dict[str, Any] | None:
+        try:
+            with self.conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    DELETE FROM videos
+                    WHERE company_name = %s
+                    RETURNING company_name, file_path, video_url, created_at, updated_at;
+                    """,
+                    (company_name,),
+                )
+                row = cur.fetchone()
+            self.conn.commit()
+            return dict(row) if row is not None else None
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def restore_video_row(self, video_row: Mapping[str, Any]) -> None:
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO videos (company_name, file_path, video_url, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (company_name) DO NOTHING;
+                    """,
+                    (
+                        video_row["company_name"],
+                        video_row["file_path"],
+                        video_row["video_url"],
+                        video_row["created_at"],
+                        video_row["updated_at"],
+                    ),
+                )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
     def close(self) -> None:
         if self.conn is not None and not self.conn.closed:
             self.conn.close()
@@ -368,14 +408,27 @@ class EnrichAdapter:
 
 
 class RecordAdapter:
-    def __init__(self, db_factory: Callable[[], Any], env_file: str, script_dir: Path = BASE_DIR) -> None:
+    def __init__(
+        self,
+        db_factory: Callable[[], Any],
+        env_file: str,
+        *,
+        force_record: bool = False,
+        script_dir: Path = BASE_DIR,
+    ) -> None:
         self._db_factory = db_factory
         self._env_file = env_file
+        self._force_record = force_record
         self._script = str(script_dir / "capture_address_video.py")
 
     def run(self, company: Mapping[str, Any]) -> StageResult:
         name = str(company["company_name"])
         cid = int(company["id"])
+        db = self._db_factory()
+        previous_video: dict[str, Any] | None = None
+        if self._force_record and hasattr(db, "pop_video_row"):
+            previous_video = db.pop_video_row(name)
+
         cmd = [sys.executable, self._script, "--company", name, "--env-file", self._env_file]
         proc_error: str | None = None
         try:
@@ -383,12 +436,15 @@ class RecordAdapter:
         except subprocess.CalledProcessError as exc:
             proc_error = f"capture_address_video.py exited {exc.returncode}: {_tail_output(exc)}"
         except Exception as exc:
+            if previous_video is not None and hasattr(db, "restore_video_row"):
+                db.restore_video_row(previous_video)
             return StageResult("record", "failed", f"{type(exc).__name__}: {exc}", {"retryable": False})
 
-        db = self._db_factory()
         row = db.fetch_company(cid)
         if has_video(row):
             return StageResult("record", "done", "video uploaded", {"video_url": row.get("video_url")})
+        if previous_video is not None and hasattr(db, "restore_video_row"):
+            db.restore_video_row(previous_video)
         return StageResult("record", "failed", proc_error or "video row missing after capture", {"retryable": False})
 
 
@@ -632,6 +688,9 @@ def run_pipeline(
                     _mark_blocked_downstream(c, remaining, "enrich")
                     if stop_on_first:
                         run_status = "aborted"
+                        for pending in futures:
+                            pending.cancel()
+                        break
 
     # Per-company ordered execution (record and link are always strictly serial)
     if run_status != "aborted":
@@ -772,12 +831,13 @@ def main(argv: list[str] | None = None) -> int:
 
     base_url = os.environ.get("VIDEO_BASE_URL", "http://localhost:8000")
     workers = max(1, int(args.workers))
+    force_record = args.force or ("record" in force_stages)
     force_link = args.force or ("link" in force_stages)
 
     db = PipelineDB(psycopg2.connect(**get_db_config()))
     adapters = {
         "enrich": EnrichAdapter(lambda: db),
-        "record": RecordAdapter(lambda: db, args.env_file),
+        "record": RecordAdapter(lambda: db, args.env_file, force_record=force_record),
         "link": LinkAdapter(lambda: db, args.env_file, base_url, force_link=force_link),
     }
 
